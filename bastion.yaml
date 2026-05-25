@@ -92,4 +92,4 @@ Outputs:
   URI:
     Description: URI that points to public SSH end point
     Value: !Sub ssh://${BastionInstance.PublicDnsName}
-
+    
