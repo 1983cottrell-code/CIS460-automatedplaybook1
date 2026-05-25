@@ -1,95 +1,94 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: 'AWS CloudFormation Template for a single-instance bastion host'
-Parameters:
-  AvailabilityZone:
-    Type: AWS::EC2::AvailabilityZone::Name
-  EnvironmentType:
-    Description: "Specify which env to run in"
-    Type: String
-    Default: dev
-    AllowedValues:
-      - dev
-      - test
-      - prod
-  LatestAmiId:
-    Type:  'AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>'
-    Default: '/aws/service/ami-amazon-linux-latest/amzn2-ami-hvm-x86_64-gp2'
-  KeyName:
-    Description: Name of an existing EC2 KeyPair for SSH
-    Type: AWS::EC2::KeyPair::KeyName
+Description: 'CloudFormation template defining a Bastion Host with integrated Incident Response isolation playbooks.'
 
-Mappings:
-  EnvironmentTypeToInstanceType:
-    dev:
-      InstanceType: t2.nano
-    test:
-      InstanceType: t2.micro
-    prod:
-      InstanceType: t2.small
+Parameters:
+  LatestAmiId:
+    Type: 'AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>'
+    Default: '/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-6.1-x86_64'
 
 Resources:
-  VPC:
-    Type: AWS::EC2::VPC
+  # Standard VPC setup for the infrastructure
+  BastionVPC:
+    Type: 'AWS::EC2::VPC'
     Properties:
-      CidrBlock: 10.0.0.0/16
+      CidrBlock: '10.0.0.0/16'
       EnableDnsSupport: true
       EnableDnsHostnames: true
-      InstanceTenancy: default
-  InternetGateway:
-    Type: AWS::EC2::InternetGateway
-  VPCGatewayAttachment:
-    Type: AWS::EC2::VPCGatewayAttachment
+      Tags:
+        - Key: Name
+          Value: 'Bastion-VPC'
+
+  BastionSubnet:
+    Type: 'AWS::EC2::Subnet'
     Properties:
-      VpcId: !Ref VPC
-      InternetGatewayId: !Ref InternetGateway
-  Subnet10:
-    Type: AWS::EC2::Subnet
+      VpcId: !Ref BastionVPC
+      CidrBlock: '10.0.1.0/24'
+      Tags:
+        - Key: Name
+          Value: 'Bastion-Subnet'
+
+  # Standard Security Group allowing production traffic (e.g., internal SSH management)
+  StandardSecurityGroup:
+    Type: 'AWS::EC2::SecurityGroup'
     Properties:
-      AvailabilityZone: !Ref AvailabilityZone
-      VpcId: !Ref VPC
-      CidrBlock: 10.0.10.0/24
-      MapPublicIpOnLaunch: true
-  RouteTable:
-    Type: AWS::EC2::RouteTable
-    Properties:
-      VpcId: !Ref VPC
-  InternetRoute:
-    Type: AWS::EC2::Route
-    DependsOn: InternetGateway
-    Properties:
-      DestinationCidrBlock: 0.0.0.0/0
-      GatewayId: !Ref InternetGateway
-      RouteTableId: !Ref RouteTable
-  Subnet10RouteTableAssociation:
-    Type: AWS::EC2::SubnetRouteTableAssociation
-    Properties:
-      RouteTableId: !Ref RouteTable
-      SubnetId: !Ref Subnet10
-  BastionInstance:
-    Type: AWS::EC2::Instance
-    Properties:
-      AvailabilityZone: !Ref AvailabilityZone
-      ImageId: !Ref LatestAmiId
-      InstanceType:
-        !FindInMap [EnvironmentTypeToInstanceType, !Ref EnvironmentType, InstanceType]
-      SecurityGroups: 
-        - !Ref 'InboundAccessSecurityGroup'
-      KeyName: !Ref 'KeyName'
-  InboundAccessSecurityGroup:
-    Type: AWS::EC2::SecurityGroup
-    Properties:
-      GroupDescription: "Allow inbound tcp on SSH port"
+      GroupDescription: 'Allow SSH access from internal network'
+      VpcId: !Ref BastionVPC
       SecurityGroupIngress:
-      - IpProtocol: tcp
-        FromPort: 22
-        ToPort: 22
-        CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: '10.0.0.0/16'
 
-Outputs:
-  InstanceId:
-    Description: InstanceId of the newly created EC2 instance
-    Value: !Ref 'BastionInstance'
-  URI:
-    Description: URI that points to public SSH end point
-    Value: !Sub ssh://${BastionInstance.PublicDnsName}
+  # =========================================================================
+  # TASK: ISOLATION SECURITY GROUP
+  # By explicitly declaring an empty Egress list, we override CloudFormation's
+  # default "allow all outbound" behavior, achieving total network isolation.
+  # =========================================================================
+  IsolatedSecurityGroup:
+    Type: 'AWS::EC2::SecurityGroup'
+    Properties:
+      GroupDescription: 'IR ISOLATION: Blocks all inbound and outbound traffic'
+      VpcId: !Ref BastionVPC
+      SecurityGroupIngress: []
+      SecurityGroupEgress: []
 
+  # =========================================================================
+  # INCIDENT RESPONSE PLAYBOOK: ANOMALOUS NETWORK ACTIVITY ON BASTION
+  # 
+  # STEP 1: DETECTION & PREPARATION
+  #   - Alert triggered via automated network monitoring (GuardDuty/VPC Flow Logs).
+  #   - CSIRT Core Team is assembled. Verify instance ID and active connections.
+  # 
+  # STEP 2: CONTAINMENT (INFRASTRUCTURE AS CODE AUDIT)
+  #   - To contain the compromised environment without terminating the evidence (volatile memory):
+  #   - Modify this 'bastion.yaml' template under the BastionInstance resource.
+  #   - Locate the 'SecurityGroups' property.
+  #   - Remove '!Ref StandardSecurityGroup' and replace it with '!Ref IsolatedSecurityGroup'.
+  #   - Commit changes to the local Git branch and push to the main branch to trigger the GitHub Actions workflow.
+  # 
+  # STEP 3: INVESTIGATION & FORENSICS
+  #   - Capture a volatile memory dump (if active kernel modules allow) and an EBS snapshot of the root volume for forensics.
+  #   - Analyze VPC Flow logs around the timestamp of the alert.
+  # 
+  # STEP 4: ERADICATION & RECOVERY
+  #   - Patch the vulnerability or update IAM keys if a credential compromise occurred.
+  #   - Re-deploy a clean instance from a trusted AMI.
+  # =========================================================================
+
+  BastionInstance:
+    Type: 'AWS::EC2::Instance'
+    Properties:
+      InstanceType: 't3.micro'
+      ImageId: !Ref LatestAmiId
+      SubnetId: !Ref BastionSubnet
+      # =====================================================================
+      # COMMENT: To allow shell access from inside the network during normal
+      # operations, ensure '!Ref StandardSecurityGroup' is active below.
+      # To execute the Incident Response Playbook and isolate this host, 
+      # swap the value below to: - !Ref IsolatedSecurityGroup
+      # =====================================================================
+      SecurityGroups:
+        - !Ref StandardSecurityGroup
+      Tags:
+        - Key: Name
+          Value: 'Target-Bastion-Host'
